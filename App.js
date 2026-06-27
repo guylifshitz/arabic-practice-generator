@@ -205,7 +205,7 @@ function pickRandom(arr, excludeIndex) {
   return idx;
 }
 
-function PracticeTab({ dark }) {
+function PracticeTab({ dark, accessToken }) {
   const C = getColors(dark);
   const [rawText, setRawText] = useState("");
   const [sentences, setSentences] = useState([]);
@@ -215,6 +215,77 @@ function PracticeTab({ dark }) {
   const [history, setHistory] = useState([]);
   const [future, setFuture] = useState([]);
   const [revealed, setRevealed] = useState(false);
+  const [saveStatus, setSaveStatus] = useState(""); // "saving" | "saved" | ""
+
+  async function ensurePracticeSheet() {
+    await fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}:batchUpdate`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ requests: [{ addSheet: { properties: { title: "Practice" } } }] }),
+      },
+    );
+  }
+
+  async function loadPracticeText() {
+    try {
+      const res = await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}/values/Practice!A1`,
+        { headers: { Authorization: `Bearer ${accessToken}` } },
+      );
+      if (!res.ok) return;
+      const data = await res.json();
+      const text = data.values?.[0]?.[0];
+      if (text) {
+        setRawText(text);
+        applyText(text);
+      }
+    } catch {
+      // silently ignore — load is best-effort
+    }
+  }
+
+  function applyText(text) {
+    const parsed = parseTable(text);
+    if (parsed.length === 0) return;
+    setSentences(parsed);
+    setCurrentIdx(Math.floor(Math.random() * parsed.length));
+    setHistory([]);
+    setFuture([]);
+    setRevealed(false);
+  }
+
+  async function savePracticeText(text) {
+    setSaveStatus("saving");
+    try {
+      const url = `https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}/values/Practice!A1?valueInputOption=RAW`;
+      const opts = {
+        method: "PUT",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ values: [[text]] }),
+      };
+      let res = await fetch(url, opts);
+      if (res.status === 400 || res.status === 404) {
+        await ensurePracticeSheet();
+        res = await fetch(url, opts);
+      }
+      setSaveStatus(res.ok ? "saved" : "");
+      if (res.ok) setTimeout(() => setSaveStatus(""), 2000);
+    } catch {
+      setSaveStatus("");
+    }
+  }
+
+  useEffect(() => {
+    if (accessToken) loadPracticeText();
+  }, [accessToken]);
 
   function handleSubmit() {
     const parsed = parseTable(rawText);
@@ -225,12 +296,8 @@ function PracticeTab({ dark }) {
       return;
     }
     setParseError("");
-    setSentences(parsed);
-    const idx = Math.floor(Math.random() * parsed.length);
-    setCurrentIdx(idx);
-    setHistory([]);
-    setFuture([]);
-    setRevealed(false);
+    applyText(rawText);
+    if (accessToken) savePracticeText(rawText);
   }
 
   function handleNext() {
@@ -425,17 +492,20 @@ function PracticeTab({ dark }) {
         textAlignVertical="top"
       />
       {parseError ? <Text style={styles.errorText}>{parseError}</Text> : null}
-      <TouchableOpacity
-        style={[
-          styles.btn,
-          styles.btnBlue,
-          { alignSelf: "flex-start", marginTop: 12 },
-        ]}
-        onPress={handleSubmit}
-        disabled={!rawText.trim()}
-      >
-        <Text style={styles.btnText}>Submit</Text>
-      </TouchableOpacity>
+      <View style={{ flexDirection: "row", alignItems: "center", marginTop: 12, gap: 12 }}>
+        <TouchableOpacity
+          style={[styles.btn, styles.btnBlue, { alignSelf: "flex-start" }]}
+          onPress={handleSubmit}
+          disabled={!rawText.trim()}
+        >
+          <Text style={styles.btnText}>Submit</Text>
+        </TouchableOpacity>
+        {saveStatus ? (
+          <Text style={{ color: C.textMuted, fontSize: 13 }}>
+            {saveStatus === "saving" ? "Saving…" : "✓ Saved"}
+          </Text>
+        ) : null}
+      </View>
     </View>
   );
 }
@@ -507,6 +577,8 @@ export default function App() {
           body: JSON.stringify({ values: [[newRating ?? ""]] }),
         },
       );
+      const body = await res.text();
+      console.log("updateRating", { range, status: res.status, body });
       if (res.status === 401) {
         setAccessToken(null);
         setRatingError("Session expired — please sign in again.");
@@ -514,8 +586,8 @@ export default function App() {
         return;
       }
       if (!res.ok) {
-        setRatingError("Failed to update rating.");
-        setTimeout(() => setRatingError(""), 4000);
+        setRatingError(`Failed to update rating (${res.status}): ${body}`);
+        setTimeout(() => setRatingError(""), 6000);
         return;
       }
       setSheets((prev) =>
@@ -862,7 +934,7 @@ export default function App() {
       ) : (
         <View style={[styles.page, { justifyContent: "center" }]}>
           <View style={[styles.main, { maxWidth: 680 }]}>
-            <PracticeTab dark={dark} />
+            <PracticeTab dark={dark} accessToken={accessToken} />
           </View>
         </View>
       )}
